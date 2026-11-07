@@ -6,3 +6,5 @@ node_modules/
 .env
 .env.*
 docs/
+export*.py
+d1_csv/
