@@ -1,4 +1,4 @@
-# RoleMI Backend v3.0.0
+# RoleMI Backend v3.2.0
 
 RoleMI 浏览器扩展的 Cloudflare Worker 后端，提供托管 AI、使用事件统计和用户反馈接口。
 
