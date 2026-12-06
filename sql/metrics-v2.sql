@@ -31,7 +31,7 @@ CREATE INDEX IF NOT EXISTS idx_quota_created ON ai_quota_attempts(created_at);
 CREATE TABLE IF NOT EXISTS feedback (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   installation_id TEXT NOT NULL,
-  type TEXT NOT NULL CHECK (type IN ('function_error', 'analysis_inaccurate', 'suggestion', 'other')),
+  type TEXT NOT NULL CHECK (type IN ('function_error', 'analysis_inaccurate', 'suggestion', 'other', 'result_helpful', 'result_unhelpful')),
   content TEXT NOT NULL,
   job_id TEXT,
   job_title TEXT,

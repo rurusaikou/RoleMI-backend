@@ -1,17 +1,20 @@
 // RoleMI 后端集中配置。运行时可通过 Worker 环境变量覆盖额度；未配置时使用这里的默认值。
 export const AI_MODULES = new Set([
-  "deep_analysis", "resume_profile", "resume_match", "resume_revision", "greeting", "settings_test",
+  "deep_analysis", "resume_profile", "resume_markdown", "resume_match", "resume_revision", "greeting", "settings_test",
 ]);
 
 export const EVENT_MODULES = new Set([
   "jd_extract", "jd_manual", "favorite", "resume_import", "deep_analysis",
-  "resume_profile", "resume_match", "resume_revision", "greeting", "excel_export",
+  "resume_profile", "resume_markdown", "resume_match", "resume_revision", "greeting", "excel_export",
 ]);
+
+// resume_markdown 是独立 AI/事件模块：它与 Match 并行但单独计额度、Token 和成功失败，不合并到 resume_match。
 
 // 输出预算按模块封顶；客户端可降低预算，不能提高上限。
 export const OUTPUT_LIMITS = {
   deep_analysis: 5000,
   resume_profile: 4000,
+  resume_markdown: 7000,
   resume_match: 6000,
   resume_revision: 8000,
   greeting: 3200,

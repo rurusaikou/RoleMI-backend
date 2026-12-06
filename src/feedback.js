@@ -5,7 +5,8 @@
 import { readJson } from "./request.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const TYPES = new Set(["function_error", "analysis_inaccurate", "suggestion", "other"]);
+// 前四项来自详细反馈表单；后两项来自结果页一键评价。此白名单必须与 D1 feedback.type CHECK 同步升级。
+const TYPES = new Set(["function_error", "analysis_inaccurate", "suggestion", "other", "result_helpful", "result_unhelpful"]);
 const MAX_CONTENT = 500;
 const MAX_JOB_TITLE = 300;
 const MAX_JOB_ID = 200;
@@ -26,6 +27,7 @@ function nullableText(value, max) {
 }
 
 function resultText(value) {
+  // D1 以 TEXT 保存可选快照；统一序列化并在入库前限制单字段大小，避免反馈接口绕过请求体预算。
   if (value === null || value === undefined) return null;
   let text;
   try { text = typeof value === "string" ? value : JSON.stringify(value); } catch { return undefined; }
@@ -58,7 +60,7 @@ export async function handleFeedback(request, env) {
     return jsonError(400, "invalid_feedback");
   }
 
-  // 选择岗位时保存该岗位当时已经生成的工作流快照；未关联岗位时不接受孤立业务快照。
+  // 详细表单可携带完整工作流；一键评价由客户端只填当前模块。两者都必须绑定岗位，禁止孤立快照入库。
   if (!jobId && (jobTitle || jdContent || deepAnalysis || match || revision || greeting)) {
     return jsonError(400, "invalid_feedback");
   }
@@ -74,6 +76,7 @@ export async function handleFeedback(request, env) {
     console.info(`[USER ${installationId.slice(0, 8)}] [FEEDBACK] ${type.toUpperCase()} id=${result.meta?.last_row_id ?? "?"}`);
     return Response.json({ success: true, id: result.meta?.last_row_id ?? null });
   } catch {
+    // 不向客户端暴露 D1 表结构或 SQL 错误；部署时应通过日志区分约束未迁移与临时数据库故障。
     return jsonError(503, "feedback_unavailable");
   }
 }

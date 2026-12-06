@@ -8,7 +8,7 @@ RoleMI 浏览器扩展的 Cloudflare Worker 后端，提供托管 AI、使用事
 
 - **托管 AI**：校验请求，由服务端固定模型和密钥，限制输入与各模块输出预算，预占调用额度，再转发到兼容 Responses API 的模型服务。
 - **使用事件**：接收匿名安装标识、执行标识、模块、事件状态和业务日期；去重后由 D1 触发器维护累计安装量、日活安装量和每日模块汇总。
-- **用户反馈**：保存用户主动提交的反馈；关联岗位时可以同时保存岗位标题、JD 和已生成的工作流结果快照。
+- **用户反馈**：保存用户主动提交的文字反馈及结果页一键“有帮助 / 没帮助”评价；关联岗位时可以同时保存岗位标题、JD 和对应的工作流结果快照。
 - **基础能力**：路由、CORS、请求体限长、健康检查，以及每天清理 30 天前的 AI 调用、事件和额度明细。
 
 AI 调用指标和使用事件不保存提示词、简历、JD 或模型输出正文。`feedback` 表不同：它可能包含反馈正文、JD 和 AI 输出，但不接收简历原文或附件；定时任务对普通指标保留 30 天，对反馈保留 180 天。`installation_id` 是安装实例标识，不代表自然人或下载量。
@@ -46,7 +46,7 @@ npm run dev:local
 
 健康检查只说明 Worker 可访问，不检查 D1、密钥或上游模型。仓库不包含真实密钥，因此不能开箱完成真实 AI 推理。事件聚合依赖 `sql/event-aggregates.sql` 中的触发器，不可漏装。
 
-已有数据库升级到本版本时执行一次 `sql/event-mode.sql`，将历史事件标记为 `unknown`；不要对全新库或已升级数据库重复执行。更早的旧两表数据库需先执行 `sql/metrics-v2.sql`，最后确认已安装 `sql/event-aggregates.sql`。
+已有数据库升级到本版本时执行一次 `sql/event-mode.sql`，将历史事件标记为 `unknown`；启用结果页一键评价前还需执行一次 `sql/feedback-rating-types.sql`，扩展反馈类型约束并保留历史反馈。不要对全新库或已升级数据库重复执行。更早的旧两表数据库需先执行 `sql/metrics-v2.sql`，最后确认已安装 `sql/event-aggregates.sql`。
 
 ## 运行配置
 
@@ -61,7 +61,7 @@ npm run dev:local
 
 运行时环境变量优先于代码默认值。三个限额跨所有 AI 模块共享；无效、空值或非正整数会回退到代码默认值。额度在调用上游前按“尝试”预占，上游失败不退还。安装实例数量不限；这里限制的是每个实例及全局的 AI 调用次数，不限制扩展安装或激活数量。
 
-各模块最大输出 Token：`deep_analysis` 5000、`resume_profile` 4000、`resume_match` 6000、`resume_revision` 8000、`greeting` 3200、`settings_test` 40。客户端可以请求更小值，不能提高上限。AI 请求体上限为 100 KiB，所识别文本合计最多 24,000 个 Unicode 码点，上游超时为 120 秒。
+各模块最大输出 Token：`deep_analysis` 5000、`resume_profile` 4000、`resume_markdown` 7000、`resume_match` 6000、`resume_revision` 8000、`greeting` 3200、`settings_test` 40。客户端可以请求更小值，不能提高上限。AI 请求体上限为 100 KiB，所识别文本合计最多 24,000 个 Unicode 码点，上游超时为 120 秒。
 
 ## HTTP 接口
 
@@ -90,7 +90,7 @@ npm test
 npx vitest run test/index.spec.js
 ```
 
-测试使用模拟模型响应，不会发起真实模型调用。`npm test` 与 `npm run test:worker` 当前执行同一套 Vitest 配置。当前完整测试基线为 21 项：19 项 Worker/D1 回归和 2 项跨仓库客户端契约测试。
+测试使用模拟模型响应，不会发起真实模型调用。`npm test` 与 `npm run test:worker` 当前执行同一套 Vitest 配置。当前完整测试基线为 23 项：20 项 Worker/D1 回归和 3 项跨仓库客户端契约测试。
 
 ## 维护查询
 

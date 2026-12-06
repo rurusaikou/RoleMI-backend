@@ -94,6 +94,7 @@ it('keeps backend output caps aligned with the highest supported client budgets'
   expect(OUTPUT_LIMITS).toEqual({
     deep_analysis: 5000,
     resume_profile: 4000,
+    resume_markdown: 7000,
     resume_match: 6000,
     resume_revision: 8000,
     greeting: 3200,
@@ -232,4 +233,19 @@ it("allows feedback without a related job and rejects snapshots without job id",
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ installation_id, type: "analysis_inaccurate", content: "不准", jd_content: "orphan JD" })
   })).status).toBe(400);
+});
+
+it("stores one-click helpful and unhelpful result ratings", async () => {
+  for (const type of ["result_helpful", "result_unhelpful"]) {
+    const installation_id = crypto.randomUUID();
+    const response = await SELF.fetch("http://localhost/api/feedback", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        installation_id, type, content: "quick_rating:deep_analysis",
+        job_id: "job-rating", job_title: "AI 产品经理", jd_content: "负责 AI 产品",
+        deep_analysis_result: { essence: ["AI 产品"] }
+      })
+    });
+    expect(response.status).toBe(200);
+  }
 });
