@@ -10,7 +10,7 @@
     "deploy:prod": "wrangler deploy --env production",
     "secret:prod": "wrangler secret put AI_API_KEY --env production",
     "secret:list:prod": "wrangler secret list --env production",
-    "db:local:init": "wrangler d1 execute rolemi-metrics --local --file=sql/schema.sql && wrangler d1 execute rolemi-metrics --local --file=sql/event-aggregates.sql",
+    "db:local:init": "node scripts/migrate-analytics.mjs",
     "db:local:tables": "wrangler d1 execute rolemi-metrics --local --command=\"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;\"",
     "db:local:report": "wrangler d1 execute rolemi-metrics --local --file=sql/report.sql",
     "db:local:analytics": "node scripts/run-product-analytics.mjs local",
@@ -19,7 +19,8 @@
     "db:prod:report": "wrangler d1 execute rolemi-metrics --remote --env production --file=sql/report.sql",
     "db:prod:analytics": "node scripts/run-product-analytics.mjs production",
     "test": "vitest run",
-    "test:worker": "vitest run"
+    "test:worker": "vitest run",
+    "db:prod:migrate": "node scripts/migrate-analytics.mjs --remote --confirm-production"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.0.0",

@@ -1,0 +1,12 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {handleAnalytics} from '../src/analytics.js';
+import {analyticsScript} from '../src/analytics-page.js';
+import {fields,missingColumns} from '../scripts/migrate-analytics.mjs';
+const schema=readFileSync(new URL('../sql/schema.sql',import.meta.url),'utf8');
+function dbEnv(db){return {APP_ENV:'local',rolemi_metrics:{prepare(sql){return {bind(...args){return {all:async()=>({results:db.prepare(sql).all(...args)}),first:async()=>db.prepare(sql).get(...args)}}}}}}}
+test('old schema upgrade preserves rows and can repeat',()=>{const db=new DatabaseSync(':memory:');db.exec(schema.replace(/^.*CREATE INDEX.*(?:plugin_version|workflow_id).*\n/gm,'').replace(/^\s*(?:plugin_version|workflow_id) TEXT,\n/gm,''));db.exec("INSERT INTO ai_calls(installation_id,module,model,status,created_at) VALUES('a','deep_analysis','m','success','2026-01-01T00:00:00.000Z')");for(let i=0;i<2;i++){for(const table of Object.keys(fields))for(const name of missingColumns(table,db.prepare('PRAGMA table_info('+table+')').all()))db.exec('ALTER TABLE '+table+' ADD COLUMN '+name+' TEXT');db.exec(schema)}assert.equal(db.prepare('SELECT count(*) n FROM ai_calls').get().n,1);assert.equal(db.prepare('SELECT plugin_version FROM ai_calls').get().plugin_version,null)});
+for(const page of ['overview','users','features','ai','feedback','versions'])test(page+' empty and populated',async()=>{const db=new DatabaseSync(':memory:');db.exec(schema);const env=dbEnv(db);const url=new URL('http://localhost/api/analytics/'+page+'?from=2026-01-01&to=2026-01-31');for(let i=0;i<2;i++){const r=await handleAnalytics(new Request(url),env,url);assert.equal(r.status,200,await r.clone().text());if(!i)db.exec("INSERT INTO ai_calls(installation_id,module,model,status,created_at) VALUES('a','deep_analysis','m','success','2026-01-01T00:00:00.000Z'); INSERT INTO events(installation_id,execution_id,module,mode,event,event_date,created_at) VALUES('a','e','deep_analysis','hosted','success','2026-01-01','2026-01-01T00:00:00.000Z'); INSERT INTO installations VALUES('a','2026-01-01','2026-01-01'); INSERT INTO daily_installations VALUES('2026-01-01','a','2026-01-01'); INSERT INTO feedback(installation_id,type,content,created_at) VALUES('a','result_helpful','quick_rating:deep_analysis','2026-01-01T00:00:00.000Z')")}});
+test('browser script parses',()=>{assert.doesNotThrow(()=>new Function(analyticsScript))});

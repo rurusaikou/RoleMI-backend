@@ -72,7 +72,7 @@ export async function overview(env, options) {
   const feedbackBindings = options.version ? [options.version] : [];
   const [users, ai, feedback, trend] = await Promise.all([
     first(env, `SELECT
-      (SELECT COUNT(*) FROM installations) total_users,
+      (SELECT COUNT(*) FROM installations WHERE substr(first_seen_at,1,10)<=?) total_users,
       (SELECT COUNT(*) FROM installations WHERE substr(first_seen_at,1,10) BETWEEN ? AND ?) new_users,
       (SELECT COUNT(*) FROM installations WHERE substr(first_seen_at,1,10)=?) new_today,
       (SELECT COUNT(*) FROM installations WHERE substr(first_seen_at,1,10) BETWEEN date(?,'-6 days') AND ?) new_week,
@@ -80,7 +80,7 @@ export async function overview(env, options) {
       (SELECT COUNT(*) FROM daily_installations WHERE event_date=?) dau,
       (SELECT COUNT(DISTINCT installation_id) FROM daily_installations WHERE event_date BETWEEN date(?,'-6 days') AND ?) wau,
       (SELECT COUNT(DISTINCT installation_id) FROM daily_installations WHERE event_date BETWEEN date(?,'-29 days') AND ?) mau`,
-      options.from, options.to, options.to, options.to, options.to, options.to, options.to,
+      options.to, options.from, options.to, options.to, options.to, options.to, options.to, options.to,
       options.to, options.to, options.to, options.to, options.to),
     first(env, `SELECT COUNT(*) calls,
       SUM(status='success') successful_calls,
@@ -96,7 +96,7 @@ export async function overview(env, options) {
     ), calls AS (
       SELECT substr(a.created_at,1,10) day,COUNT(*) calls FROM ai_calls a
       WHERE substr(a.created_at,1,10) BETWEEN ? AND ?${aiFilter.sql} GROUP BY substr(a.created_at,1,10)
-    ) SELECT d.day,d.active_users,COALESCE(c.calls,0) calls FROM days d LEFT JOIN calls c USING(day) ORDER BY d.day`,
+    ) SELECT day,COALESCE(d.active_users,0) active_users,COALESCE(c.calls,0) calls FROM (SELECT day FROM days UNION SELECT day FROM calls) x LEFT JOIN days d USING(day) LEFT JOIN calls c USING(day) ORDER BY day`,
       options.from, options.to, options.from, options.to, ...aiFilter.bindings),
   ]);
   const configuredRates = rates(env);
@@ -118,7 +118,7 @@ export async function users(env, options) {
     all(env, `SELECT event_date day,COUNT(*) active_users,
       SUM(event_date = (SELECT substr(i.first_seen_at,1,10) FROM installations i WHERE i.installation_id=daily_installations.installation_id)) new_users
       FROM daily_installations WHERE event_date BETWEEN ? AND ? GROUP BY event_date ORDER BY event_date`, options.from, options.to),
-    all(env, `WITH usage AS (SELECT installation_id,COUNT(DISTINCT execution_id) uses FROM events WHERE event_date BETWEEN ? AND ? GROUP BY installation_id)
+    all(env, `WITH usage AS (SELECT installation_id,COUNT(DISTINCT execution_id) uses FROM events WHERE event='success' AND event_date BETWEEN ? AND ? GROUP BY installation_id)
       SELECT CASE WHEN uses=1 THEN '1' WHEN uses<=5 THEN '2-5' WHEN uses<=10 THEN '6-10' ELSE '11+' END bucket,COUNT(*) users
       FROM usage GROUP BY bucket ORDER BY MIN(uses)`, options.from, options.to),
     all(env, `WITH x AS (SELECT installation_id,COUNT(DISTINCT event_date) days FROM daily_installations WHERE event_date BETWEEN ? AND ? GROUP BY installation_id)
@@ -126,13 +126,14 @@ export async function users(env, options) {
     all(env, `WITH cohorts AS (SELECT installation_id,substr(first_seen_at,1,10) cohort FROM installations WHERE substr(first_seen_at,1,10) BETWEEN ? AND ?),
       sizes AS (SELECT cohort,COUNT(*) size FROM cohorts GROUP BY cohort)
       SELECT c.cohort,s.size,
-        CASE WHEN date(c.cohort,'+1 days') < date('now') THEN ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=1 THEN c.installation_id END)/s.size,2) END d1,
-        CASE WHEN date(c.cohort,'+7 days') < date('now') THEN ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=7 THEN c.installation_id END)/s.size,2) END d7,
-        CASE WHEN date(c.cohort,'+30 days') < date('now') THEN ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=30 THEN c.installation_id END)/s.size,2) END d30
-      FROM cohorts c JOIN sizes s USING(cohort) LEFT JOIN daily_installations d USING(installation_id) GROUP BY c.cohort ORDER BY c.cohort`, options.from, options.to),
+        CASE WHEN date(c.cohort,'+1 days') <= ? AND date(c.cohort,'+1 days') < date('now') THEN ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=1 THEN c.installation_id END)/s.size,2) END d1,
+        CASE WHEN date(c.cohort,'+7 days') <= ? AND date(c.cohort,'+7 days') < date('now') THEN ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=7 THEN c.installation_id END)/s.size,2) END d7,
+        CASE WHEN date(c.cohort,'+30 days') <= ? AND date(c.cohort,'+30 days') < date('now') THEN ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=30 THEN c.installation_id END)/s.size,2) END d30
+      FROM cohorts c JOIN sizes s USING(cohort) LEFT JOIN daily_installations d USING(installation_id) GROUP BY c.cohort ORDER BY c.cohort`, options.from, options.to, options.to, options.to, options.to),
     first(env, `SELECT SUM(julianday(last_seen_at)<julianday('now','-7 days')) silent_7d,SUM(julianday(last_seen_at)<julianday('now','-30 days')) silent_30d FROM installations`),
   ]);
-  return { range: options, metrics: { active_users: summary?.active_users || 0, silent_7d: silent?.silent_7d || 0, silent_30d: silent?.silent_30d || 0 }, growth, frequency, active_days: activeDays, retention };
+  const headline = await first(env, `SELECT COUNT(*) total_users,SUM(substr(first_seen_at,1,10) BETWEEN ? AND ?) new_users FROM installations WHERE substr(first_seen_at,1,10)<=?`,options.from,options.to,options.to);
+  return { range: options, metrics: { ...headline, active_users: summary?.active_users || 0, silent_7d: silent?.silent_7d || 0, silent_30d: silent?.silent_30d || 0 }, growth, frequency, active_days: activeDays, retention };
 }
 
 export async function features(env, options) {
@@ -178,7 +179,8 @@ export async function aiPerformance(env, options) {
     FROM ai_calls WHERE substr(created_at,1,10) BETWEEN ? AND ?${f.sql} GROUP BY period ORDER BY period`, options.from, options.to, ...f.bindings);
   const recent = await all(env, `SELECT created_at,module,model,status,latency_ms,input_tokens,reasoning_tokens,output_tokens,COALESCE(plugin_version,'unknown') plugin_version
     FROM ai_calls WHERE substr(created_at,1,10) BETWEEN ? AND ?${f.sql} ORDER BY created_at DESC LIMIT 100`, options.from, options.to, ...f.bindings);
-  return { range: options, cost_configured: Boolean(configuredRates), modules, trend, recent };
+  const models = await all(env, `SELECT model,COUNT(*) calls,SUM(status='success') successful,ROUND(AVG(latency_ms)) avg_latency_ms FROM ai_calls WHERE substr(created_at,1,10) BETWEEN ? AND ?${f.sql} GROUP BY model`,options.from,options.to,...f.bindings);
+  return { range: options, cost_configured: Boolean(configuredRates), modules, trend, recent, models };
 }
 
 export async function feedback(env, options) {
@@ -196,7 +198,8 @@ export async function feedback(env, options) {
     FROM feedback WHERE type IN ('result_helpful','result_unhelpful') AND substr(created_at,1,10) BETWEEN ? AND ?${versionSql}
     GROUP BY day ORDER BY day`, options.from, options.to, ...bindings);
   const types = await all(env, `SELECT type,COUNT(*) count FROM feedback WHERE substr(created_at,1,10) BETWEEN ? AND ?${versionSql} GROUP BY type ORDER BY count DESC`, options.from, options.to, ...bindings);
-  return { range: options, modules: ratings, trend, types };
+  const issues = await all(env, `SELECT created_at,type,substr(content,1,2000) content FROM feedback WHERE type NOT IN ('result_helpful','result_unhelpful') AND substr(created_at,1,10) BETWEEN ? AND ?${versionSql} ORDER BY created_at DESC LIMIT 100`,options.from,options.to,...bindings);
+  return { range: options, modules: ratings, trend, types, issues };
 }
 
 export async function versions(env, options) {
@@ -212,7 +215,8 @@ export async function versions(env, options) {
       CASE WHEN ratings>0 THEN ROUND(100.0*helpful/ratings,2) END helpful_rate
     FROM (SELECT version FROM activity UNION SELECT version FROM ai UNION SELECT version FROM ratings) v LEFT JOIN activity USING(version) LEFT JOIN ai USING(version) LEFT JOIN ratings USING(version) ORDER BY active_users DESC`,
     options.from, options.to, options.from, options.to, options.from, options.to);
-  return { range: options, versions: rows, note: "历史未上报版本的数据统一标记为 unknown；版本间差异不代表因果关系。" };
+  const trend = await all(env, `SELECT ${bucket('event_date',options.granularity)} period,COALESCE(plugin_version,'unknown') version,COUNT(DISTINCT installation_id) active_users FROM events WHERE event_date BETWEEN ? AND ? GROUP BY period,version ORDER BY period,version`,options.from,options.to);
+  return { range: options, versions: rows, trend, note: "历史未上报版本的数据统一标记为 unknown；版本间差异不代表因果关系。" };
 }
 
 function csvCell(value) {
@@ -252,7 +256,7 @@ export async function handleAnalytics(request, env, url) {
     if (url.pathname === "/api/analytics/export") return await exportCsv(env, url, options);
   } catch (error) {
     console.error(`[ANALYTICS] QUERY_FAILED name=${error?.name || "unknown"} message=${String(error?.message || "unknown").slice(0, 300)}`);
-    return json({ error: { code: "analytics_unavailable" } }, 503);
+    return json({ error: { code: /no such (column|table)/i.test(String(error?.message)) ? "analytics_schema_upgrade_required" : "analytics_unavailable" } }, 503);
   }
   return json({ error: { code: "not_found" } }, 404);
 }
