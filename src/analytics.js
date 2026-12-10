@@ -22,7 +22,7 @@ function queryOptions(url) {
   const granularity = url.searchParams.get("granularity") || "day";
   const module = url.searchParams.get("module") || null;
   const version = url.searchParams.get("version") || null;
-  if (!DAY.test(from) || !DAY.test(to) || from > to || !["day", "week", "month"].includes(granularity) ||
+  if (![from,to].every(d => DAY.test(d) && Number.isFinite(Date.parse(d)) && utcDay(new Date(d)) === d) || to > today || from > to || !["day", "week", "month"].includes(granularity) ||
       (module && !MODULES.has(module)) || (version && version !== "unknown" && !VERSION.test(version))) return null;
   const days = Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;
   if (days < 1 || days > 366) return null;
@@ -60,9 +60,9 @@ function rates(env) {
 }
 
 function estimatedCost(row, configuredRates) {
-  if (!configuredRates) return null;
+  if (!configuredRates || !row.calls || row.known_tokens !== row.calls) return null;
   return Number((((row.input_tokens || 0) * configuredRates[0] + (row.reasoning_tokens || 0) * configuredRates[1] +
-    (row.output_tokens || 0) * configuredRates[2]) / 1_000_000).toFixed(6));
+    ((row.output_tokens || 0) - (row.reasoning_tokens || 0)) * configuredRates[2]) / 1_000_000).toFixed(6));
 }
 
 export async function overview(env, options) {
@@ -84,7 +84,7 @@ export async function overview(env, options) {
       options.to, options.to, options.to, options.to, options.to),
     first(env, `SELECT COUNT(*) calls,
       SUM(status='success') successful_calls,
-      SUM(input_tokens) input_tokens,SUM(reasoning_tokens) reasoning_tokens,SUM(output_tokens) output_tokens
+      SUM(CASE WHEN input_tokens IS NOT NULL AND output_tokens IS NOT NULL AND reasoning_tokens IS NOT NULL AND reasoning_tokens<=output_tokens THEN 1 ELSE 0 END) known_tokens, SUM(input_tokens) input_tokens,SUM(reasoning_tokens) reasoning_tokens,SUM(output_tokens) output_tokens
       FROM ai_calls a WHERE a.created_at>=?||'T00:00:00.000Z' AND a.created_at<?||'T00:00:00.000Z'${aiFilter.sql}`,
       options.from, nextDay(options.to), ...aiFilter.bindings),
     first(env, `SELECT COUNT(*) ratings,SUM(type='result_helpful') helpful
@@ -116,7 +116,7 @@ export async function users(env, options) {
   const [summary, growth, frequency, activeDays, retention, silent] = await Promise.all([
     first(env, `SELECT COUNT(DISTINCT installation_id) active_users FROM daily_installations WHERE event_date BETWEEN ? AND ?`, options.from, options.to),
     all(env, `SELECT event_date day,COUNT(*) active_users,
-      SUM(first_seen_at= (SELECT MIN(di2.first_seen_at) FROM daily_installations di2 WHERE di2.installation_id=daily_installations.installation_id)) new_users
+      SUM(event_date = (SELECT substr(i.first_seen_at,1,10) FROM installations i WHERE i.installation_id=daily_installations.installation_id)) new_users
       FROM daily_installations WHERE event_date BETWEEN ? AND ? GROUP BY event_date ORDER BY event_date`, options.from, options.to),
     all(env, `WITH usage AS (SELECT installation_id,COUNT(DISTINCT execution_id) uses FROM events WHERE event_date BETWEEN ? AND ? GROUP BY installation_id)
       SELECT CASE WHEN uses=1 THEN '1' WHEN uses<=5 THEN '2-5' WHEN uses<=10 THEN '6-10' ELSE '11+' END bucket,COUNT(*) users
@@ -126,11 +126,11 @@ export async function users(env, options) {
     all(env, `WITH cohorts AS (SELECT installation_id,substr(first_seen_at,1,10) cohort FROM installations WHERE substr(first_seen_at,1,10) BETWEEN ? AND ?),
       sizes AS (SELECT cohort,COUNT(*) size FROM cohorts GROUP BY cohort)
       SELECT c.cohort,s.size,
-        ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=1 THEN c.installation_id END)/s.size,2) d1,
-        ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=7 THEN c.installation_id END)/s.size,2) d7,
-        ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=30 THEN c.installation_id END)/s.size,2) d30
+        CASE WHEN date(c.cohort,'+1 days') < date('now') THEN ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=1 THEN c.installation_id END)/s.size,2) END d1,
+        CASE WHEN date(c.cohort,'+7 days') < date('now') THEN ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=7 THEN c.installation_id END)/s.size,2) END d7,
+        CASE WHEN date(c.cohort,'+30 days') < date('now') THEN ROUND(100.0*COUNT(DISTINCT CASE WHEN julianday(d.event_date)-julianday(c.cohort)=30 THEN c.installation_id END)/s.size,2) END d30
       FROM cohorts c JOIN sizes s USING(cohort) LEFT JOIN daily_installations d USING(installation_id) GROUP BY c.cohort ORDER BY c.cohort`, options.from, options.to),
-    first(env, `SELECT SUM(last_seen_at<datetime('now','-7 days')) silent_7d,SUM(last_seen_at<datetime('now','-30 days')) silent_30d FROM installations`),
+    first(env, `SELECT SUM(julianday(last_seen_at)<julianday('now','-7 days')) silent_7d,SUM(julianday(last_seen_at)<julianday('now','-30 days')) silent_30d FROM installations`),
   ]);
   return { range: options, metrics: { active_users: summary?.active_users || 0, silent_7d: silent?.silent_7d || 0, silent_30d: silent?.silent_30d || 0 }, growth, frequency, active_days: activeDays, retention };
 }
@@ -151,17 +151,26 @@ export async function features(env, options) {
     FROM events WHERE event='success' AND event_date BETWEEN ? AND ? GROUP BY installation_id,event_date)
     SELECT SUM(jd) jd,SUM(jd AND analysis) analysis,SUM(jd AND analysis AND match_step) match_step,
       SUM(jd AND analysis AND match_step AND revision) revision,SUM(jd AND analysis AND match_step AND revision AND quickresume) quickresume FROM flags`, options.from, options.to);
-  return { range: options, active_users: active?.n || 0, modules: rows, trend, approximate_funnel: funnel[0] || {} };
+  // Receipt order is not client action order; report workflow coverage, not strict sequence.
+  const workflows = await first(env, `WITH flags AS (SELECT installation_id,workflow_id,
+    MAX(module IN ('jd_extract','jd_manual')) jd,MAX(module='deep_analysis') analysis,
+    MAX(module='resume_match') match_step,MAX(module='resume_revision') revision,MAX(module='quickresume_jump') quickresume
+    FROM events WHERE event='success' AND workflow_id IS NOT NULL AND event_date BETWEEN ? AND ? GROUP BY installation_id,workflow_id)
+    SELECT COUNT(*) workflows,COALESCE(SUM(jd),0) jd,COALESCE(SUM(jd AND analysis),0) analysis,
+    COALESCE(SUM(jd AND analysis AND match_step),0) match_step,
+    COALESCE(SUM(jd AND analysis AND match_step AND revision),0) revision,
+    COALESCE(SUM(jd AND analysis AND match_step AND revision AND quickresume),0) quickresume FROM flags`, options.from, options.to);
+  return { workflow_coverage: workflows, range: options, active_users: active?.n || 0, modules: rows, trend, approximate_funnel: funnel[0] || {} };
 }
 
 export async function aiPerformance(env, options) {
   const f = filters(options);
   const configuredRates = rates(env);
-  const modules = await all(env, `WITH ranked AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY module ORDER BY latency_ms) rn,
-    COUNT(*) OVER(PARTITION BY module) n FROM ai_calls WHERE substr(created_at,1,10) BETWEEN ? AND ?${f.sql})
+  const modules = await all(env, `WITH ranked AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY module ORDER BY latency_ms IS NULL, latency_ms) rn,
+    COUNT(latency_ms) OVER(PARTITION BY module) n FROM ai_calls WHERE substr(created_at,1,10) BETWEEN ? AND ?${f.sql})
     SELECT module,COUNT(*) calls,SUM(status='success') successful,SUM(status='incomplete') incomplete,SUM(status='failed') failed,
-    ROUND(AVG(latency_ms),0) avg_latency_ms,MAX(CASE WHEN rn=CAST((95*n+99)/100 AS INTEGER) THEN latency_ms END) p95_latency_ms,
-    SUM(input_tokens) input_tokens,SUM(reasoning_tokens) reasoning_tokens,SUM(output_tokens) output_tokens
+    ROUND(AVG(latency_ms),0) avg_latency_ms,MAX(CASE WHEN rn=CAST((50*n+99)/100 AS INTEGER) THEN latency_ms END) p50_latency_ms,MAX(CASE WHEN rn=CAST((95*n+99)/100 AS INTEGER) THEN latency_ms END) p95_latency_ms,
+    SUM(CASE WHEN input_tokens IS NOT NULL AND output_tokens IS NOT NULL AND reasoning_tokens IS NOT NULL AND reasoning_tokens<=output_tokens THEN 1 ELSE 0 END) known_tokens, SUM(input_tokens) input_tokens,SUM(reasoning_tokens) reasoning_tokens,SUM(output_tokens) output_tokens
     FROM ranked GROUP BY module ORDER BY calls DESC`, options.from, options.to, ...f.bindings);
   modules.forEach(row => { row.success_rate = row.calls ? 100 * row.successful / row.calls : null; row.estimated_cost_usd = estimatedCost(row, configuredRates); });
   const b = bucket("substr(created_at,1,10)", options.granularity);
@@ -175,15 +184,13 @@ export async function aiPerformance(env, options) {
 export async function feedback(env, options) {
   const versionSql = options.version ? " AND COALESCE(plugin_version,'unknown')=?" : "";
   const bindings = options.version ? [options.version] : [];
-  const ratings = await all(env, `SELECT replace(content,'quick_rating:','') module,COUNT(*) ratings,SUM(type='result_helpful') helpful
+  const ratings = await all(env, `SELECT CASE WHEN content IN ('quick_rating:deep_analysis','quick_rating:resume_match','quick_rating:resume_revision','quick_rating:greeting') THEN substr(content,14) ELSE 'unknown' END module,COUNT(*) ratings,SUM(type='result_helpful') helpful
     FROM feedback WHERE type IN ('result_helpful','result_unhelpful') AND substr(created_at,1,10) BETWEEN ? AND ?${versionSql}
     GROUP BY module ORDER BY ratings DESC`, options.from, options.to, ...bindings);
-  const aiFilter = options.version ? " AND COALESCE(plugin_version,'unknown')=?" : "";
   for (const row of ratings) {
-    const eligible = await first(env, `SELECT COUNT(*) n FROM ai_calls WHERE status='success' AND module=? AND substr(created_at,1,10) BETWEEN ? AND ?${aiFilter}`,
-      row.module, options.from, options.to, ...bindings);
     row.helpful_rate = row.ratings ? 100 * row.helpful / row.ratings : null;
-    row.participation_rate = eligible?.n ? 100 * row.ratings / eligible.n : null;
+    // No result identifier: submissions cannot be deduplicated or matched to eligible results.
+    row.participation_rate = null;
   }
   const trend = await all(env, `SELECT substr(created_at,1,10) day,COUNT(*) ratings,SUM(type='result_helpful') helpful
     FROM feedback WHERE type IN ('result_helpful','result_unhelpful') AND substr(created_at,1,10) BETWEEN ? AND ?${versionSql}
@@ -200,16 +207,17 @@ export async function versions(env, options) {
       FROM ai_calls WHERE substr(created_at,1,10) BETWEEN ? AND ? GROUP BY version),
     ratings AS (SELECT COALESCE(plugin_version,'unknown') version,COUNT(*) ratings,SUM(type='result_helpful') helpful FROM feedback
       WHERE type IN ('result_helpful','result_unhelpful') AND substr(created_at,1,10) BETWEEN ? AND ? GROUP BY version)
-    SELECT activity.version,active_users,usage_count,COALESCE(calls,0) calls,
+    SELECT v.version,COALESCE(active_users,0) active_users,COALESCE(usage_count,0) usage_count,COALESCE(calls,0) calls,
       CASE WHEN calls>0 THEN ROUND(100.0*successful/calls,2) END success_rate,avg_latency_ms,COALESCE(ratings,0) ratings,
       CASE WHEN ratings>0 THEN ROUND(100.0*helpful/ratings,2) END helpful_rate
-    FROM activity LEFT JOIN ai USING(version) LEFT JOIN ratings USING(version) ORDER BY active_users DESC`,
+    FROM (SELECT version FROM activity UNION SELECT version FROM ai UNION SELECT version FROM ratings) v LEFT JOIN activity USING(version) LEFT JOIN ai USING(version) LEFT JOIN ratings USING(version) ORDER BY active_users DESC`,
     options.from, options.to, options.from, options.to, options.from, options.to);
   return { range: options, versions: rows, note: "历史未上报版本的数据统一标记为 unknown；版本间差异不代表因果关系。" };
 }
 
 function csvCell(value) {
-  const text = value == null ? "" : String(value);
+  let text = value == null ? "" : String(value);
+  if (/^[\s]*[=+@-]/.test(text) || /^[\t\r\n]/.test(text)) text = "'" + text;
   return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
@@ -218,7 +226,7 @@ async function exportCsv(env, url, options) {
   let rows;
   if (dataset === "ai_calls") rows = await all(env, `SELECT created_at,module,model,status,latency_ms,input_tokens,reasoning_tokens,output_tokens,COALESCE(plugin_version,'unknown') plugin_version FROM ai_calls WHERE substr(created_at,1,10) BETWEEN ? AND ? ORDER BY created_at DESC LIMIT 10000`, options.from, options.to);
   else if (dataset === "events") rows = await all(env, `SELECT event_date,module,mode,event,COUNT(DISTINCT execution_id) executions,COUNT(DISTINCT installation_id) users,COALESCE(plugin_version,'unknown') plugin_version FROM events WHERE event_date BETWEEN ? AND ? GROUP BY event_date,module,mode,event,plugin_version ORDER BY event_date DESC LIMIT 10000`, options.from, options.to);
-  else if (dataset === "feedback") rows = await all(env, `SELECT created_at,type,content,COALESCE(plugin_version,'unknown') plugin_version FROM feedback WHERE substr(created_at,1,10) BETWEEN ? AND ? ORDER BY created_at DESC LIMIT 10000`, options.from, options.to);
+  else if (dataset === "feedback") rows = await all(env, `SELECT created_at,type,COALESCE(plugin_version,'unknown') plugin_version FROM feedback WHERE substr(created_at,1,10) BETWEEN ? AND ? ORDER BY created_at DESC LIMIT 10000`, options.from, options.to);
   else return json({ error: { code: "invalid_dataset" } }, 400);
   const columns = rows.length ? Object.keys(rows[0]) : [];
   const body = [columns.join(","), ...rows.map(row => columns.map(column => csvCell(row[column])).join(","))].join("\n");
@@ -226,7 +234,8 @@ async function exportCsv(env, url, options) {
 }
 
 export async function handleAnalytics(request, env, url) {
-  if (!isAnalyticsAdmin(request, env)) return json({ error: { code: "analytics_unauthorized" } }, 401);
+  if (!(await isAnalyticsAdmin(request, env))) return json({ error: { code: "analytics_unauthorized" } }, 401);
+  if (request.method !== "GET") return new Response(null, { status: 405, headers: { Allow: "GET" } });
   if (url.pathname === "/analytics" || url.pathname === "/analytics/") return new Response(analyticsHtml, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" } });
   if (url.pathname === "/analytics/app.js") return new Response(analyticsScript, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "private, no-store" } });
   if (url.pathname === "/analytics/styles.css") return new Response(analyticsStyles, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "private, no-store" } });
@@ -240,7 +249,7 @@ export async function handleAnalytics(request, env, url) {
     if (url.pathname === "/api/analytics/ai") return json(await aiPerformance(env, options));
     if (url.pathname === "/api/analytics/feedback") return json(await feedback(env, options));
     if (url.pathname === "/api/analytics/versions") return json(await versions(env, options));
-    if (url.pathname === "/api/analytics/export") return exportCsv(env, url, options);
+    if (url.pathname === "/api/analytics/export") return await exportCsv(env, url, options);
   } catch (error) {
     console.error(`[ANALYTICS] QUERY_FAILED name=${error?.name || "unknown"} message=${String(error?.message || "unknown").slice(0, 300)}`);
     return json({ error: { code: "analytics_unavailable" } }, 503);

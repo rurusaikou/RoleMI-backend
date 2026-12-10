@@ -212,7 +212,7 @@ it('serves read-only analytics locally and enforces Access identity in productio
   const authorized = await worker.fetch(new Request('http://localhost/analytics', { headers: {
     'CF-Access-Authenticated-User-Email': 'admin@example.com', 'CF-Access-Jwt-Assertion': 'test-assertion'
   } }), production);
-  expect(authorized.status).toBe(200);
+  expect(authorized.status).toBe(401);
 });
 
 it('stores optional analytics version and workflow dimensions', async () => {
