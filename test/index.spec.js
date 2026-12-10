@@ -186,15 +186,8 @@ it('supports extension preflight and rejects unknown routes and methods', async 
   expect((await SELF.fetch('http://localhost/api/ai')).status).toBe(405);
   expect((await SELF.fetch('http://localhost/missing')).status).toBe(404);
 });
-it('scheduled retention removes old details and preserves cumulative aggregates', async () => {
-  const id = crypto.randomUUID();
-  await env.rolemi_metrics.prepare('INSERT INTO events (installation_id,execution_id,module,mode,event,event_date,created_at) VALUES (?,?,?,?,?,?,?)')
-    .bind(id, crypto.randomUUID(), 'favorite', 'hosted', 'start', '2000-01-01', '2000-01-01T00:00:00.000Z').run();
-  await worker.scheduled({}, env);
-  expect((await env.rolemi_metrics.prepare('SELECT COUNT(*) AS n FROM events WHERE installation_id=?').bind(id).first()).n).toBe(0);
-  expect((await env.rolemi_metrics.prepare('SELECT COUNT(*) AS n FROM daily_installations WHERE installation_id=?').bind(id).first()).n).toBe(0);
-  expect((await env.rolemi_metrics.prepare('SELECT COUNT(*) AS n FROM installations WHERE installation_id=?').bind(id).first()).n).toBe(1);
-  expect((await env.rolemi_metrics.prepare("SELECT count FROM daily_metrics WHERE event_date='2000-01-01' AND module='favorite'").first()).count).toBe(1);
+it('does not expose an automatic database cleanup handler', () => {
+  expect(worker.scheduled).toBeUndefined();
 });
 
 it("stores feedback with the selected job workflow snapshot", async () => {

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker 入口：统一路由 AI、事件、反馈、健康检查及定时清理任务。
+ * Cloudflare Worker 入口：统一路由 AI、事件、反馈和健康检查。
  */
 import { handleAI } from "./ai-gateway.js";
 import { handleEvents } from "./events.js";
@@ -51,20 +51,5 @@ export default {
     const headers = new Headers(response.headers);
     for (const [key, value] of Object.entries(cors)) headers.set(key, value);
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-  },
-
-  // 每日定时清理统计明细；普通指标保留 30 天，用户主动提交的反馈保留 180 天。
-  async scheduled(_controller, env) {
-    const cutoff = new Date(Date.now() - 30 * 86400000).toISOString();
-    // 明细按完整时间戳删除；每日安装按业务日期删除并保留截止日，因而最多跨 31 个 UTC 日期标签。
-    const cutoffDay = cutoff.slice(0, 10);
-    const feedbackCutoff = new Date(Date.now() - 180 * 86400000).toISOString();
-    await env.rolemi_metrics.batch([
-      env.rolemi_metrics.prepare("DELETE FROM ai_calls WHERE created_at < ?").bind(cutoff),
-      env.rolemi_metrics.prepare("DELETE FROM events WHERE created_at < ?").bind(cutoff),
-      env.rolemi_metrics.prepare("DELETE FROM ai_quota_attempts WHERE created_at < ?").bind(cutoff),
-      env.rolemi_metrics.prepare("DELETE FROM daily_installations WHERE event_date < ?").bind(cutoffDay),
-      env.rolemi_metrics.prepare("DELETE FROM feedback WHERE created_at < ?").bind(feedbackCutoff),
-    ]);
   }
 };
