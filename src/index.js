@@ -4,6 +4,7 @@
 import { handleAI } from "./ai-gateway.js";
 import { handleEvents } from "./events.js";
 import { handleFeedback } from "./feedback.js";
+import { handleAdmin } from "./admin/index.js";
 
 // 本地开发及扩展的跨域策略；CORS 不是客户端身份认证。
 function corsHeaders(request, env) {
@@ -29,6 +30,10 @@ export default {
   // 所有 HTTP 路由共用同一 Origin 门禁和响应头收口，业务处理器无需重复实现 CORS。
   async fetch(request, env) {
     const url = new URL(request.url);
+    // Analytics 使用 Cloudflare Access 身份头和独立管理员白名单，不进入扩展 CORS 流程。
+    if (url.pathname === "/analytics" || url.pathname.startsWith("/analytics/") || url.pathname.startsWith("/api/analytics/")) {
+      return handleAdmin(request, env, url);
+    }
     const cors = corsHeaders(request, env);
     if (!cors) return Response.json({ error: { code: "origin_not_allowed" } }, { status: 403 });
     // 预检先于路由判断，因此允许的 Origin 对未知路径也会得到 204。

@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Merge RoleMI D1 CSV snapshots into an idempotent recovery SQL file."""
+
+import argparse
+import csv
+from pathlib import Path
+
+
+TABLES = {
+    "ai_calls": [
+        "id", "installation_id", "module", "model", "input_chars", "input_tokens",
+        "reasoning_tokens", "output_tokens", "latency_ms", "status", "created_at",
+    ],
+    "ai_quota_attempts": ["id", "installation_id", "module", "created_at"],
+    "events": [
+        "id", "installation_id", "execution_id", "module", "mode", "event",
+        "event_date", "created_at",
+    ],
+    "feedback": [
+        "id", "installation_id", "type", "content", "job_id", "job_title",
+        "jd_content", "deep_analysis_result", "match_result", "revision_result",
+        "greeting_result", "created_at",
+    ],
+    "installations": ["installation_id", "first_seen_at", "last_seen_at"],
+    "daily_installations": ["event_date", "installation_id", "first_seen_at"],
+    "daily_metrics": ["event_date", "module", "event", "count"],
+}
+
+KEYS = {
+    "ai_calls": ("id",),
+    "ai_quota_attempts": ("id",),
+    "events": ("id",),
+    "feedback": ("id",),
+    "installations": ("installation_id",),
+    "daily_installations": ("event_date", "installation_id"),
+    "daily_metrics": ("event_date", "module", "event"),
+}
+
+INTEGER_COLUMNS = {
+    "id", "input_chars", "input_tokens", "reasoning_tokens", "output_tokens",
+    "latency_ms", "count",
+}
+
+NULLABLE_COLUMNS = {
+    "input_chars", "input_tokens", "reasoning_tokens", "output_tokens", "latency_ms",
+    "job_id", "job_title", "jd_content", "deep_analysis_result", "match_result",
+    "revision_result", "greeting_result",
+}
+
+
+def key_for(table, row):
+    return tuple(row[column] for column in KEYS[table])
+
+
+def read_snapshots(directories):
+    merged = {table: {} for table in TABLES}
+    for directory in directories:
+        for table, columns in TABLES.items():
+            path = directory / f"{table}.csv"
+            if not path.is_file():
+                raise SystemExit(f"missing snapshot file: {path}")
+            with path.open(encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle)
+                if reader.fieldnames != columns:
+                    raise SystemExit(
+                        f"unexpected columns in {path}: {reader.fieldnames!r}; expected {columns!r}"
+                    )
+                for row in reader:
+                    key = key_for(table, row)
+                    previous = merged[table].get(key)
+                    if previous is None:
+                        merged[table][key] = row
+                    elif table in {"ai_calls", "ai_quota_attempts", "events", "feedback"}:
+                        if previous != row:
+                            raise SystemExit(f"conflicting immutable row in {table}: {key!r}")
+                    elif table == "installations":
+                        previous["first_seen_at"] = min(previous["first_seen_at"], row["first_seen_at"])
+                        previous["last_seen_at"] = max(previous["last_seen_at"], row["last_seen_at"])
+                    elif table == "daily_installations":
+                        previous["first_seen_at"] = min(previous["first_seen_at"], row["first_seen_at"])
+                    elif table == "daily_metrics":
+                        previous["count"] = str(max(int(previous["count"]), int(row["count"])))
+    return merged
+
+
+def sql_value(column, value):
+    if value == "" and column in NULLABLE_COLUMNS:
+        return "NULL"
+    if column in INTEGER_COLUMNS:
+        if value == "" and column in NULLABLE_COLUMNS:
+            return "NULL"
+        int(value)
+        return value
+    return "'" + value.replace("'", "''") + "'"
+
+
+def insert_sql(table, row):
+    columns = TABLES[table]
+    values = ", ".join(sql_value(column, row[column]) for column in columns)
+    names = ", ".join(columns)
+    if table in {"ai_calls", "ai_quota_attempts", "events", "feedback"}:
+        return f"INSERT OR IGNORE INTO {table} ({names}) VALUES ({values});"
+    if table == "installations":
+        return (
+            f"INSERT INTO installations ({names}) VALUES ({values}) "
+            "ON CONFLICT(installation_id) DO UPDATE SET "
+            "first_seen_at=MIN(first_seen_at,excluded.first_seen_at), "
+            "last_seen_at=MAX(last_seen_at,excluded.last_seen_at);"
+        )
+    if table == "daily_installations":
+        return (
+            f"INSERT INTO daily_installations ({names}) VALUES ({values}) "
+            "ON CONFLICT(event_date,installation_id) DO UPDATE SET "
+            "first_seen_at=MIN(first_seen_at,excluded.first_seen_at);"
+        )
+    return (
+        f"INSERT INTO daily_metrics ({names}) VALUES ({values}) "
+        "ON CONFLICT(event_date,module,event) DO UPDATE SET count=MAX(count,excluded.count);"
+    )
+
+
+def write_sql(output, merged):
+    with output.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write("-- Generated by scripts/merge-d1-csv.py; idempotent historical recovery.\n")
+        handle.write("-- D1 Import manages atomic rollback; explicit BEGIN/COMMIT is rejected.\n")
+        handle.write("PRAGMA foreign_keys = OFF;\n")
+        handle.write("DROP TRIGGER IF EXISTS events_aggregate_insert;\n")
+        for table in TABLES:
+            rows = sorted(merged[table].values(), key=lambda row: key_for(table, row))
+            for row in rows:
+                handle.write(insert_sql(table, row) + "\n")
+        handle.write("""
+CREATE TRIGGER events_aggregate_insert
+AFTER INSERT ON events
+WHEN NEW.module != 'legacy'
+BEGIN
+  INSERT INTO installations (installation_id, first_seen_at, last_seen_at)
+  VALUES (NEW.installation_id, NEW.created_at, NEW.created_at)
+  ON CONFLICT(installation_id) DO UPDATE SET last_seen_at = excluded.last_seen_at;
+  INSERT OR IGNORE INTO daily_installations (event_date, installation_id, first_seen_at)
+  VALUES (NEW.event_date, NEW.installation_id, NEW.created_at);
+  INSERT INTO daily_metrics (event_date, module, event, count)
+  VALUES (NEW.event_date, NEW.module, NEW.event, 1)
+  ON CONFLICT(event_date, module, event) DO UPDATE SET count = count + 1;
+END;
+PRAGMA foreign_keys = ON;
+""")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("directories", nargs="+", type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    merged = read_snapshots(args.directories)
+    write_sql(args.output, merged)
+    for table in TABLES:
+        print(f"{table}: {len(merged[table])}")
+    print(f"output: {args.output}")
+
+
+if __name__ == "__main__":
+    main()

@@ -12,10 +12,12 @@ CREATE TABLE IF NOT EXISTS ai_calls (
   output_tokens INTEGER,
   latency_ms INTEGER,
   status TEXT NOT NULL,
+  plugin_version TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ai_calls_created_at ON ai_calls(created_at);
 CREATE INDEX IF NOT EXISTS idx_ai_calls_installation_created ON ai_calls(installation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_calls_version_created ON ai_calls(plugin_version, created_at);
 
 -- 客户端模块事件。execution_id + event 唯一，客户端重发不会重复计数。
 CREATE TABLE IF NOT EXISTS events (
@@ -24,6 +26,8 @@ CREATE TABLE IF NOT EXISTS events (
   execution_id TEXT NOT NULL,
   module TEXT NOT NULL,
   mode TEXT NOT NULL CHECK (mode IN ('hosted', 'custom', 'unknown')),
+  plugin_version TEXT,
+  workflow_id TEXT,
   event TEXT NOT NULL CHECK (event IN ('start', 'success', 'failed')),
   event_date TEXT NOT NULL,
   created_at TEXT NOT NULL,
@@ -31,6 +35,8 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at);
 CREATE INDEX IF NOT EXISTS idx_events_installation ON events(installation_id);
+CREATE INDEX IF NOT EXISTS idx_events_version_date ON events(plugin_version, event_date);
+CREATE INDEX IF NOT EXISTS idx_events_workflow ON events(workflow_id);
 
 -- 匿名累计安装实例。不是自然人数/下载量。
 CREATE TABLE IF NOT EXISTS installations (
@@ -81,8 +87,10 @@ CREATE TABLE IF NOT EXISTS feedback (
   match_result TEXT,
   revision_result TEXT,
   greeting_result TEXT,
+  plugin_version TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_created_at ON feedback(created_at);
 CREATE INDEX IF NOT EXISTS idx_feedback_installation_created ON feedback(installation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_feedback_type_created ON feedback(type, created_at);
+CREATE INDEX IF NOT EXISTS idx_feedback_version_created ON feedback(plugin_version, created_at);

@@ -8,6 +8,8 @@ const EVENT_TYPES = new Set(["start", "success", "failed"]);
 const EVENT_MODES = new Set(["hosted", "custom"]);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_BATCH = 40;
+const VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/;
+const OPTIONAL_FIELDS = new Set(["plugin_version", "workflow_id"]);
 
 function jsonError(status, code) {
   return Response.json({ error: { code } }, { status });
@@ -24,10 +26,14 @@ function validDate(date) {
 
 // 精确限制六个字段，避免业务正文随匿名事件进入数据库。
 function validEvent(item) {
+  const keys = Object.keys(item || {});
+  const required = ["date", "event", "execution_id", "installation_id", "mode", "module"];
   return item && typeof item === "object" && !Array.isArray(item) &&
-    Object.keys(item).sort().join() === "date,event,execution_id,installation_id,mode,module" &&
+    required.every(key => keys.includes(key)) && keys.every(key => required.includes(key) || OPTIONAL_FIELDS.has(key)) &&
     typeof item.installation_id === "string" && typeof item.execution_id === "string" && typeof item.date === "string" &&
     UUID.test(item.installation_id) && UUID.test(item.execution_id) &&
+    (item.workflow_id === undefined || (typeof item.workflow_id === "string" && UUID.test(item.workflow_id))) &&
+    (item.plugin_version === undefined || (typeof item.plugin_version === "string" && VERSION.test(item.plugin_version))) &&
     EVENT_MODULES.has(item.module) && EVENT_TYPES.has(item.event) && EVENT_MODES.has(item.mode) && validDate(item.date);
 }
 
@@ -54,13 +60,13 @@ export async function handleEvents(request, env) {
   try {
     const results = await env.rolemi_metrics.batch(body.events.map(item => env.rolemi_metrics.prepare(`
       INSERT OR IGNORE INTO events
-        (installation_id, execution_id, module, mode, event, event_date, created_at)
-      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+        (installation_id, execution_id, module, mode, plugin_version, workflow_id, event, event_date, created_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
         SELECT 1 FROM events WHERE execution_id = ? AND
           (installation_id != ? OR module != ? OR mode != ? OR event_date != ? OR
             (? IN ('success', 'failed') AND event IN ('success', 'failed')))
       )
-    `).bind(item.installation_id, item.execution_id, item.module, item.mode, item.event, item.date, now,
+    `).bind(item.installation_id, item.execution_id, item.module, item.mode, item.plugin_version ?? null, item.workflow_id ?? null, item.event, item.date, now,
       item.execution_id, item.installation_id, item.module, item.mode, item.date, item.event)));
 
     // 只打印真正写入的新事件；客户端离线队列重发被去重后不会再次污染业务日志。

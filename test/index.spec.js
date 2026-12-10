@@ -190,6 +190,39 @@ it('does not expose an automatic database cleanup handler', () => {
   expect(worker.scheduled).toBeUndefined();
 });
 
+it('serves read-only analytics locally and enforces Access identity in production', async () => {
+  const page = await worker.fetch(new Request('http://localhost/analytics'), env);
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain('RoleMI Analytics');
+
+  const overview = await worker.fetch(new Request('http://localhost/api/analytics/overview?from=2000-01-01&to=2040-01-01'), env);
+  expect(overview.status).toBe(400); // 查询范围最多 366 天。
+
+  const today = new Date().toISOString().slice(0, 10);
+  const valid = await worker.fetch(new Request(`http://localhost/api/analytics/overview?from=${today}&to=${today}`), env);
+  expect(valid.status).toBe(200);
+  expect(await valid.json()).toMatchObject({ metrics: { total_users: expect.any(Number), ai_calls: expect.any(Number) } });
+  for (const endpoint of ['users', 'features', 'ai', 'feedback', 'versions']) {
+    const response = await worker.fetch(new Request(`http://localhost/api/analytics/${endpoint}?from=${today}&to=${today}`), env);
+    expect(response.status, endpoint).toBe(200);
+  }
+
+  const production = { ...env, APP_ENV: 'production', ANALYTICS_ADMIN_EMAILS: 'admin@example.com' };
+  expect((await worker.fetch(new Request('http://localhost/analytics'), production)).status).toBe(401);
+  const authorized = await worker.fetch(new Request('http://localhost/analytics', { headers: {
+    'CF-Access-Authenticated-User-Email': 'admin@example.com', 'CF-Access-Jwt-Assertion': 'test-assertion'
+  } }), production);
+  expect(authorized.status).toBe(200);
+});
+
+it('stores optional analytics version and workflow dimensions', async () => {
+  const item = { installation_id: crypto.randomUUID(), execution_id: crypto.randomUUID(), workflow_id: crypto.randomUUID(),
+    plugin_version: '3.4.0', module: 'favorite', mode: 'hosted', event: 'success', date: new Date().toISOString().slice(0, 10) };
+  expect((await post('/api/events', { events: [item] })).status).toBe(200);
+  expect(await env.rolemi_metrics.prepare('SELECT plugin_version,workflow_id FROM events WHERE execution_id=?').bind(item.execution_id).first())
+    .toMatchObject({ plugin_version: '3.4.0', workflow_id: item.workflow_id });
+});
+
 it("stores feedback with the selected job workflow snapshot", async () => {
   const installation = crypto.randomUUID();
   const payload = {

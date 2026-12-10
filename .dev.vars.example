@@ -11,3 +11,11 @@ AI_QUOTA_DISABLED=true
 AI_INSTALLATION_DAILY_LIMIT=20
 AI_INSTALLATION_MINUTE_LIMIT=6
 AI_GLOBAL_DAILY_LIMIT=200
+
+# Analytics: local mode bypasses Cloudflare Access. Production requires Access plus this email allowlist.
+ANALYTICS_ADMIN_EMAILS=you@example.com
+
+# Optional estimated model prices in USD per one million tokens.
+# AI_INPUT_USD_PER_MILLION=0.00
+# AI_REASONING_USD_PER_MILLION=0.00
+# AI_OUTPUT_USD_PER_MILLION=0.00

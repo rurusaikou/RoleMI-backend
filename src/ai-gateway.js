@@ -16,6 +16,7 @@ import {
 function errorResponse(status, code) {
   return Response.json({ error: { code } }, { status });
 }
+const VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/;
 
 // 上游未提供用量或格式异常时保存 NULL，避免把未知用量误记成零。
 function tokenCount(value) {
@@ -65,6 +66,7 @@ export async function handleAI(request, env) {
   // 这里只校验数组元素为对象，具体消息角色和内容结构由上游校验。
   if (!body || typeof body.installation_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.installation_id) ||
       typeof body.module !== "string" || !AI_MODULES.has(body.module) ||
+      (body.plugin_version !== undefined && (typeof body.plugin_version !== "string" || !VERSION.test(body.plugin_version))) ||
       !payload || typeof payload !== "object" || Array.isArray(payload) ||
       (payload.model !== undefined && (typeof payload.model !== "string" || !payload.model.trim())) ||
       (payload.instructions != null && typeof payload.instructions !== "string") ||
@@ -170,8 +172,8 @@ export async function handleAI(request, env) {
     await env.rolemi_metrics.prepare(`
       INSERT INTO ai_calls (
         installation_id, module, model, input_chars, input_tokens,
-        reasoning_tokens, output_tokens, latency_ms, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        reasoning_tokens, output_tokens, latency_ms, status, plugin_version, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       body.installation_id,
       body.module,
@@ -182,6 +184,7 @@ export async function handleAI(request, env) {
       tokenCount(usage?.output_tokens),
       latency,
       status,
+      body.plugin_version ?? null,
       new Date(started).toISOString(),
     ).run();
   } catch {

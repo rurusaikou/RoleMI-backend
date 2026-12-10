@@ -12,9 +12,10 @@ const MAX_JOB_TITLE = 300;
 const MAX_JOB_ID = 200;
 const MAX_JD = 20000;
 const MAX_RESULT = 120000;
+const VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/;
 const ALLOWED = new Set([
   "installation_id", "type", "content", "job_id", "job_title", "jd_content",
-  "deep_analysis_result", "match_result", "revision_result", "greeting_result"
+  "deep_analysis_result", "match_result", "revision_result", "greeting_result", "plugin_version"
 ]);
 
 function jsonError(status, code) {
@@ -55,6 +56,7 @@ export async function handleFeedback(request, env) {
   const greeting = resultText(body.greeting_result);
 
   if (!UUID.test(installationId || "") || !TYPES.has(type) || !content || content.length > MAX_CONTENT ||
+      (body.plugin_version !== undefined && (typeof body.plugin_version !== "string" || !VERSION.test(body.plugin_version))) ||
       jobId === undefined || jobTitle === undefined || jdContent === undefined || deepAnalysis === undefined ||
       match === undefined || revision === undefined || greeting === undefined) {
     return jsonError(400, "invalid_feedback");
@@ -70,9 +72,9 @@ export async function handleFeedback(request, env) {
     const result = await env.rolemi_metrics.prepare(`
       INSERT INTO feedback (
         installation_id, type, content, job_id, job_title, jd_content,
-        deep_analysis_result, match_result, revision_result, greeting_result, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(installationId, type, content, jobId, jobTitle, jdContent, deepAnalysis, match, revision, greeting, now).run();
+        deep_analysis_result, match_result, revision_result, greeting_result, plugin_version, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(installationId, type, content, jobId, jobTitle, jdContent, deepAnalysis, match, revision, greeting, body.plugin_version ?? null, now).run();
     console.info(`[USER ${installationId.slice(0, 8)}] [FEEDBACK] ${type.toUpperCase()} id=${result.meta?.last_row_id ?? "?"}`);
     return Response.json({ success: true, id: result.meta?.last_row_id ?? null });
   } catch {

@@ -1,0 +1,7 @@
+export async function queryAll(env, sql, ...bindings) {
+  return (await env.rolemi_metrics.prepare(sql).bind(...bindings).all()).results;
+}
+
+export async function queryFirst(env, sql, ...bindings) {
+  return env.rolemi_metrics.prepare(sql).bind(...bindings).first();
+}
