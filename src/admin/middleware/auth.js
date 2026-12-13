@@ -1,4 +1,5 @@
-// Fail closed: Access headers alone are not authentication.
+// Cloudflare Access injects a JWT header, but the header is trusted only after
+// its signature and claims have been verified against the Access application.
 const keyCache = new Map();
 function decode(s) {
   const value = s.replace(/-/g, "+").replace(/_/g, "/");
@@ -15,50 +16,25 @@ async function accessKey(issuer, kid) {
     return cached.key;
   }
 
-  let stage = "init";
-
   try {
-    stage = "fetch_certs";
-
     const response = await fetch(
       `${issuer}/cdn-cgi/access/certs`,
       { redirect: "manual" }
     );
 
-    console.info("[analytics_auth_key]", {
-      stage,
-      status: response.status
-    });
-
     if (!response.ok) return null;
-
-    stage = "parse_certs";
 
     const { keys } = await response.json();
 
     if (!Array.isArray(keys)) {
-      console.warn("[analytics_auth_key]", {
-        reason: "invalid_keys_format"
-      });
-
       return null;
     }
-
-    stage = "find_jwk";
 
     const jwk = keys.find(
       key => key.kid === kid && key.kty === "RSA"
     );
 
-    console.info("[analytics_auth_key]", {
-      stage,
-      keyCount: keys.length,
-      matched: Boolean(jwk)
-    });
-
     if (!jwk) return null;
-
-    stage = "import_jwk";
 
     const key = await crypto.subtle.importKey(
       "jwk",
@@ -71,39 +47,28 @@ async function accessKey(issuer, kid) {
       ["verify"]
     );
 
-    stage = "cache_key";
-
+    // Access rotates signing keys. A short in-memory cache avoids fetching the
+    // certificate set for every request while naturally expiring stale keys.
     keyCache.set(cacheKey, {
       key,
       expiresAt: Date.now() + 5 * 60_000
     });
 
-    console.info("[analytics_auth_key]", {
-      stage: "success"
-    });
-
     return key;
-
-  } catch (error) {
-    console.error("[analytics_auth_key_error]", {
-      stage,
-      name: error?.name,
-      message: error?.message
-    });
-
-    throw error;
+  } catch {
+    return null;
   }
 }
 
 export async function isAnalyticsAdmin(request, env) {
+  // Local Wrangler is intentionally passwordless; production never reaches
+  // this branch because APP_ENV is set explicitly in env.production.
   if (env.APP_ENV === 'local') return true;
 
-  const deny = (reason, details = {}) => {
-    console.warn('[analytics_auth]', JSON.stringify({
-      result: 'denied',
-      reason,
-      ...details
-    }));
+  // Log only a stable reason code. JWTs, claims, email addresses, and exception
+  // text are deliberately excluded from production logs.
+  const deny = reason => {
+    console.warn('[analytics_auth]', JSON.stringify({ result: 'denied', reason }));
     return false;
   };
 
@@ -126,10 +91,7 @@ export async function isAnalyticsAdmin(request, env) {
     }
 
     if (hostname !== env.ANALYTICS_HOST) {
-      return deny('host_mismatch', {
-        actual: hostname,
-        expected: env.ANALYTICS_HOST
-      });
+      return deny('host_mismatch');
     }
 
     // 2. JWT 请求头检查
@@ -146,7 +108,9 @@ export async function isAnalyticsAdmin(request, env) {
       return deny('invalid_jwt_format');
     }
 
-    // 3. JWT Claims 检查
+    // Claims are checked before the network request so malformed, expired, or
+    // wrong-application tokens fail cheaply. Signature verification below is
+    // still mandatory before authorization succeeds.
     const h = claims(parts[0]);
     const p = claims(parts[1]);
     const now = Date.now() / 1000;
@@ -207,15 +171,9 @@ export async function isAnalyticsAdmin(request, env) {
       return deny('signature_verification_failed');
     }
 
-    console.info('[analytics_auth] authorized');
-
     return true;
 
-  } catch (error) {
-    return deny('unexpected_error', {
-      errorType: error?.name || 'UnknownError',
-      message: error?.message,
-      stack: error?.stack
-    });
+  } catch {
+    return deny('unexpected_error');
   } 
 }

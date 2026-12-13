@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS installations (
   last_seen_at TEXT NOT NULL
 );
 
--- 每日匿名安装去重收据，可定期清理。
+-- 每日匿名安装去重收据。当前持续保留；任何人工归档或清理前必须先备份。
 CREATE TABLE IF NOT EXISTS daily_installations (
   event_date TEXT NOT NULL,
   installation_id TEXT NOT NULL,

@@ -1,6 +1,6 @@
 -- 累计安装只来自已接收的业务事件，不包括仅调用 AI 的安装。
 SELECT COUNT(*) AS anonymous_installations FROM installations;
--- 取最近 30 个有记录日期；保留期限由 scheduled 清理控制。
+-- 仅展示最近 30 个有记录日期；这是报表窗口，不是数据保留期限。
 SELECT event_date, COUNT(*) AS active_installations FROM daily_installations GROUP BY event_date ORDER BY event_date DESC LIMIT 30;
 SELECT event_date, module, event, count FROM daily_metrics ORDER BY event_date DESC, module, event;
 -- 服务模式明细直接从 events 统计；unknown 仅代表升级前的历史记录。
