@@ -1,7 +1,6 @@
 -- RoleMI 产品分析报表（D1 / SQLite）
 --
--- 默认分析最近 30 个 UTC 业务日期（含今天）。events、ai_calls 和
--- daily_installations 的保留期约为 30 天，因此不要把本文件用于长期安装级分析。
+-- 默认分析最近 30 个 UTC 业务日期（含今天）。30 天是报表窗口，不是数据库保留期。
 -- 所有“安装”均指 installation_id，不代表自然人或商店下载量。
 
 -- ============================================================================
@@ -54,7 +53,7 @@ ORDER BY c.day DESC;
 -- 报表名称：核心功能累进漏斗
 -- 只使用 success 事件。jd_extract / jd_manual 合并为“JD 获取”。
 -- 每一级要求同一个 installation_id 在同一个 event_date 命中本级及所有前级。
--- 这不是同一岗位的严格漏斗：当前事件没有 workflow_id/job_id，也不能证明步骤顺序。
+-- 这不是同一岗位的严格漏斗：历史事件没有 workflow_id，新回执也不能可靠证明步骤顺序。
 WITH installation_day_flags AS (
   SELECT event_date,
          installation_id,

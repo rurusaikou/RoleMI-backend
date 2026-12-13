@@ -3,6 +3,7 @@
  * 不接收简历原文或附件；反馈记录用于 Bad Case 与 Prompt 效果分析。
  */
 import { readJson } from "./request.js";
+import { isMissingAnalyticsColumn } from "./schema-compat.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // 前四项来自详细反馈表单；后两项来自结果页一键评价。此白名单必须与 D1 feedback.type CHECK 同步升级。
@@ -62,19 +63,31 @@ export async function handleFeedback(request, env) {
     return jsonError(400, "invalid_feedback");
   }
 
-  // 详细表单可携带完整工作流；一键评价由客户端只填当前模块。两者都必须绑定岗位，禁止孤立快照入库。
+  // 详细表单可携带完整工作流；一键评价由 content 标识模块。任何岗位/结果快照都必须绑定 job_id，纯文字或纯评价允许不绑定岗位。
   if (!jobId && (jobTitle || jdContent || deepAnalysis || match || revision || greeting)) {
     return jsonError(400, "invalid_feedback");
   }
 
   const now = new Date().toISOString();
   try {
-    const result = await env.rolemi_metrics.prepare(`
-      INSERT INTO feedback (
-        installation_id, type, content, job_id, job_title, jd_content,
-        deep_analysis_result, match_result, revision_result, greeting_result, plugin_version, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(installationId, type, content, jobId, jobTitle, jdContent, deepAnalysis, match, revision, greeting, body.plugin_version ?? null, now).run();
+    const values = [installationId, type, content, jobId, jobTitle, jdContent, deepAnalysis, match, revision, greeting];
+    let result;
+    try {
+      result = await env.rolemi_metrics.prepare(`
+        INSERT INTO feedback (
+          installation_id, type, content, job_id, job_title, jd_content,
+          deep_analysis_result, match_result, revision_result, greeting_result, plugin_version, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(...values, body.plugin_version ?? null, now).run();
+    } catch (error) {
+      if (!isMissingAnalyticsColumn(error)) throw error;
+      result = await env.rolemi_metrics.prepare(`
+        INSERT INTO feedback (
+          installation_id, type, content, job_id, job_title, jd_content,
+          deep_analysis_result, match_result, revision_result, greeting_result, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(...values, now).run();
+    }
     console.info(`[USER ${installationId.slice(0, 8)}] [FEEDBACK] ${type.toUpperCase()} id=${result.meta?.last_row_id ?? "?"}`);
     return Response.json({ success: true, id: result.meta?.last_row_id ?? null });
   } catch {

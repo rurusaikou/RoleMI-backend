@@ -3,6 +3,7 @@
  */
 import { readJson } from "./request.js";
 import { reserveQuota } from "./quota.js";
+import { isMissingAnalyticsColumn } from "./schema-compat.js";
 
 // 日志短标识仅用于排查，可能发生前缀碰撞；数据库仍使用完整 UUID。
 function userTag(installationId) {
@@ -169,24 +170,26 @@ export async function handleAI(request, env) {
 
   // 5. 用量统计是尽力写入；失败不影响已经取得的模型结果。
   try {
-    await env.rolemi_metrics.prepare(`
+    const values = [
+      body.installation_id, body.module, model, inputCharacters(payload), tokenCount(usage?.input_tokens),
+      tokenCount(usage?.output_tokens_details?.reasoning_tokens), tokenCount(usage?.output_tokens), latency, status,
+    ];
+    try {
+      await env.rolemi_metrics.prepare(`
       INSERT INTO ai_calls (
         installation_id, module, model, input_chars, input_tokens,
         reasoning_tokens, output_tokens, latency_ms, status, plugin_version, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(
-      body.installation_id,
-      body.module,
-      model,
-      inputCharacters(payload),
-      tokenCount(usage?.input_tokens),
-      tokenCount(usage?.output_tokens_details?.reasoning_tokens),
-      tokenCount(usage?.output_tokens),
-      latency,
-      status,
-      body.plugin_version ?? null,
-      new Date(started).toISOString(),
-    ).run();
+      `).bind(...values, body.plugin_version ?? null, new Date(started).toISOString()).run();
+    } catch (error) {
+      if (!isMissingAnalyticsColumn(error)) throw error;
+      await env.rolemi_metrics.prepare(`
+        INSERT INTO ai_calls (
+          installation_id, module, model, input_chars, input_tokens,
+          reasoning_tokens, output_tokens, latency_ms, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(...values, new Date(started).toISOString()).run();
+    }
   } catch {
     // 不记录异常对象：数据库/上游错误可能携带敏感正文。
     console.error(`${userTag(body.installation_id)} [AI] ${body.module} METRICS_WRITE_FAILED`);

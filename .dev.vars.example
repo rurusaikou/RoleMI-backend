@@ -14,6 +14,10 @@ AI_GLOBAL_DAILY_LIMIT=200
 
 # Analytics: local mode bypasses Cloudflare Access. Production requires Access plus this email allowlist.
 ANALYTICS_ADMIN_EMAILS=you@example.com
+# Production-only Cloudflare Access values (normally configured in wrangler.jsonc or Dashboard).
+# ANALYTICS_HOST=analytics.example.com
+# ANALYTICS_ACCESS_TEAM=your-team.cloudflareaccess.com
+# ANALYTICS_ACCESS_AUD=your-access-application-aud
 
 # Optional estimated model prices in USD per one million tokens.
 # AI_INPUT_USD_PER_MILLION=0.00

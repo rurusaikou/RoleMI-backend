@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
   PRIMARY KEY(event_date, module, event)
 );
 
--- 免费托管额度的模型尝试收据；30 天后可清理。
+-- 免费托管额度的模型尝试收据；当前持续保留，人工归档或清理前必须先备份。
 CREATE TABLE IF NOT EXISTS ai_quota_attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   installation_id TEXT NOT NULL,

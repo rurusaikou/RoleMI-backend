@@ -5,6 +5,11 @@ export function missingColumns(table, columns) { return fields[table].filter(nam
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
  const args=process.argv.slice(2); const remote=args.includes('--remote');
  if(remote&&!args.includes('--confirm-production')) throw Error('Production requires --confirm-production');
+ if(remote) {
+  const recovery=execFileSync('npx',['wrangler','d1','time-travel','info','rolemi-metrics','--env','production','--json'],{encoding:'utf8',maxBuffer:1024*1024});
+  console.log('Production recovery bookmark before analytics migration:');
+  console.log(recovery.trim());
+ }
  const persist=args.find(a=>a.startsWith('--persist-to='));
  const base=['wrangler','d1','execute','rolemi-metrics',...(remote?['--remote','--env','production']:['--local',...(persist?[persist]:[])])];
  const run=(...args)=>execFileSync('npx',[...base,...args],{encoding:'utf8',maxBuffer:16*1024*1024});

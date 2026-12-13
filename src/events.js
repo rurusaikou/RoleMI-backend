@@ -3,6 +3,7 @@
  */
 import { readJson } from "./request.js";
 import { EVENT_MODULES } from "./config.js";
+import { isMissingAnalyticsColumn } from "./schema-compat.js";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EVENT_TYPES = new Set(["start", "success", "failed"]);
 const EVENT_MODES = new Set(["hosted", "custom"]);
@@ -57,17 +58,39 @@ export async function handleEvents(request, env) {
   // NOT EXISTS 保证同一次执行的安装、模块、日期一致，且 success/failed 只接受首个。
   // 不要求 start 先到，允许离线队列乱序发送。
   // D1 batch 与插入触发器一起提交明细和汇总；任一步失败时整批回滚。
-  try {
-    const results = await env.rolemi_metrics.batch(body.events.map(item => env.rolemi_metrics.prepare(`
+  const analyticsStatements = () => body.events.map(item => env.rolemi_metrics.prepare(`
       INSERT OR IGNORE INTO events
         (installation_id, execution_id, module, mode, plugin_version, workflow_id, event, event_date, created_at)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
         SELECT 1 FROM events WHERE execution_id = ? AND
           (installation_id != ? OR module != ? OR mode != ? OR event_date != ? OR
+            (plugin_version IS NOT NULL AND ? IS NOT NULL AND plugin_version != ?) OR
+            (workflow_id IS NOT NULL AND ? IS NOT NULL AND workflow_id != ?) OR
             (? IN ('success', 'failed') AND event IN ('success', 'failed')))
       )
     `).bind(item.installation_id, item.execution_id, item.module, item.mode, item.plugin_version ?? null, item.workflow_id ?? null, item.event, item.date, now,
-      item.execution_id, item.installation_id, item.module, item.mode, item.date, item.event)));
+      item.execution_id, item.installation_id, item.module, item.mode, item.date,
+      item.plugin_version ?? null, item.plugin_version ?? null,
+      item.workflow_id ?? null, item.workflow_id ?? null, item.event));
+  const legacyStatements = () => body.events.map(item => env.rolemi_metrics.prepare(`
+      INSERT OR IGNORE INTO events
+        (installation_id, execution_id, module, mode, event, event_date, created_at)
+      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+        SELECT 1 FROM events WHERE execution_id = ? AND
+          (installation_id != ? OR module != ? OR mode != ? OR event_date != ? OR
+            (? IN ('success', 'failed') AND event IN ('success', 'failed')))
+      )
+    `).bind(item.installation_id, item.execution_id, item.module, item.mode, item.event, item.date, now,
+      item.execution_id, item.installation_id, item.module, item.mode, item.date, item.event));
+
+  try {
+    let results;
+    try {
+      results = await env.rolemi_metrics.batch(analyticsStatements());
+    } catch (error) {
+      if (!isMissingAnalyticsColumn(error)) throw error;
+      results = await env.rolemi_metrics.batch(legacyStatements());
+    }
 
     // 只打印真正写入的新事件；客户端离线队列重发被去重后不会再次污染业务日志。
     body.events.forEach((item, index) => {

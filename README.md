@@ -15,6 +15,8 @@ AI 调用指标和使用事件不保存提示词、简历、JD 或模型输出�
 
 代码入口是 `src/index.js`，AI、事件、反馈和额度逻辑分别位于 `src/ai-gateway.js`、`src/events.js`、`src/feedback.js` 和 `src/quota.js`；D1 建表、聚合触发器与报表位于 `sql/`。
 
+内部分析后台入口为 `/analytics`，查询接口位于 `/api/analytics/*`。本地环境可直接访问；生产环境必须同时配置 Cloudflare Access JWT 校验参数和管理员邮箱白名单。Analytics 只读，不提供修改或删除运营数据的接口。现有数据库使用 `npm run db:prod:migrate` 无损增加可空的版本与工作流字段；新 Worker 在迁移前会自动使用旧字段写入，不会中断现有扩展。
+
 ## 环境
 
 项目使用一套业务代码、两套运行环境：本地开发使用本机 Worker + 本地 D1 + `.dev.vars`；生产使用 Cloudflare Worker + 远程 D1 + Worker Secret。
@@ -74,9 +76,9 @@ npm run dev:local
 
 AI 请求外层包含 UUID v4 格式的 `installation_id`、受支持的 `module` 和 `request`。服务端忽略客户端模型值并强制 `stream: false`、`store: false`；不支持的上游参数会返回 `invalid_request`。
 
-事件只允许 `installation_id`、`execution_id`、`module`、`mode`、`event`、`date` 六个字段。新事件的 `mode` 为 `hosted` 或 `custom`；历史迁移数据在库内标记为 `unknown`。`event` 为 `start`、`success` 或 `failed`，日期允许七天内补报及最多未来一天；整批中任一项无效会拒绝整批。重发和冲突事件会静默忽略。
+事件要求 `installation_id`、`execution_id`、`module`、`mode`、`event`、`date` 六个字段，并可选传入 `plugin_version`、`workflow_id`。新事件的 `mode` 为 `hosted` 或 `custom`；历史迁移数据在库内标记为 `unknown`。`event` 为 `start`、`success` 或 `failed`，日期允许七天内补报及最多未来一天；整批中任一项无效会拒绝整批。重发和冲突事件会静默忽略。
 
-反馈类型为 `function_error`、`analysis_inaccurate`、`suggestion` 或 `other`。反馈正文必填；只有提供 `job_id` 时才能携带岗位和工作流快照。
+反馈类型为 `function_error`、`analysis_inaccurate`、`suggestion`、`other`、`result_helpful` 或 `result_unhelpful`。反馈正文必填；只有提供 `job_id` 时才能携带岗位和工作流快照；可选传入 `plugin_version`。
 
 CORS 始终允许无 `Origin` 的服务端请求；本地环境还允许扩展来源、`null`、localhost 和 127.0.0.1，生产环境只允许 `ALLOWED_EXTENSION_ORIGINS` 中明确配置的扩展 Origin。CORS 不是身份认证；公网部署前仍应结合实际威胁模型评估认证或边缘访问控制。当前代码没有公开的统计或反馈查询 API。
 
@@ -90,7 +92,7 @@ npm test
 npx vitest run test/index.spec.js
 ```
 
-测试使用模拟模型响应，不会发起真实模型调用。`npm test` 与 `npm run test:worker` 当前执行同一套 Vitest 配置。当前完整测试基线为 23 项：20 项 Worker/D1 回归和 3 项跨仓库客户端契约测试。
+测试使用模拟模型响应，不会发起真实模型调用。`npm test` 会依次运行 Worker/D1 Vitest 与 Analytics Node smoke tests；`npm run test:worker` 只运行 Vitest。以命令的实际通过数量为准，不在文档固化容易过期的测试项总数。
 
 ## 维护查询
 
@@ -102,4 +104,4 @@ npm run db:local:analytics
 ```
 
 以上命令默认查询本地 D1。生产查询必须显式同时使用 `--remote --env production`，并在执行写操作前确认目标 Cloudflare 账号和数据库。
-产品看板查询及完整指标口径见 `PRODUCT_ANALYTICS.md`。
+产品分析、生产部署与数据库运维说明属于内部文档，不随公开仓库发布。

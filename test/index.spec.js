@@ -4,6 +4,8 @@ import aggregates from "../sql/event-aggregates.sql?raw";
 import { OUTPUT_LIMITS } from "../src/config.js";
 import { reserveQuota } from "../src/quota.js";
 import worker from "../src/index.js";
+import { handleEvents } from "../src/events.js";
+import { handleFeedback } from "../src/feedback.js";
 import schema from "../sql/schema.sql?raw";
 
 async function initSchema() {
@@ -201,8 +203,8 @@ it('serves read-only analytics locally and enforces Access identity in productio
   const today = new Date().toISOString().slice(0, 10);
   const valid = await worker.fetch(new Request(`http://localhost/api/analytics/overview?from=${today}&to=${today}`), env);
   expect(valid.status).toBe(200);
-  expect(await valid.json()).toMatchObject({ metrics: { total_users: expect.any(Number), ai_calls: expect.any(Number) } });
-  for (const endpoint of ['users', 'features', 'ai', 'feedback', 'versions']) {
+  expect(await valid.json()).toMatchObject({ metrics: { dau: expect.any(Number), new_users: expect.any(Number), ai_calls: expect.any(Number) } });
+  for (const endpoint of ['users', 'features', 'ai', 'feedback', 'system']) {
     const response = await worker.fetch(new Request(`http://localhost/api/analytics/${endpoint}?from=${today}&to=${today}`), env);
     expect(response.status, endpoint).toBe(200);
   }
@@ -215,12 +217,59 @@ it('serves read-only analytics locally and enforces Access identity in productio
   expect(authorized.status).toBe(401);
 });
 
+it('keeps every analytics endpoint read-only and isolated from business routes', async () => {
+  const counts = async () => env.rolemi_metrics.prepare(`SELECT
+    (SELECT COUNT(*) FROM events) events,
+    (SELECT COUNT(*) FROM ai_calls) ai_calls,
+    (SELECT COUNT(*) FROM feedback) feedback,
+    (SELECT COUNT(*) FROM installations) installations,
+    (SELECT COUNT(*) FROM daily_installations) daily_installations,
+    (SELECT COUNT(*) FROM daily_metrics) daily_metrics,
+    (SELECT COUNT(*) FROM ai_quota_attempts) quota_attempts`).first();
+  const before = await counts();
+  const today = new Date().toISOString().slice(0, 10);
+  for (const endpoint of ['overview', 'users', 'features', 'ai', 'feedback', 'system']) {
+    expect((await SELF.fetch(`http://localhost/api/analytics/${endpoint}?from=${today}&to=${today}&granularity=week`)).status).toBe(200);
+  }
+  expect(await counts()).toEqual(before);
+  expect((await SELF.fetch('http://localhost/api/analytics/overview', { method: 'POST' })).status).toBe(405);
+  expect(await counts()).toEqual(before);
+  expect((await SELF.fetch('http://localhost/health')).status).toBe(200);
+});
+
 it('stores optional analytics version and workflow dimensions', async () => {
   const item = { installation_id: crypto.randomUUID(), execution_id: crypto.randomUUID(), workflow_id: crypto.randomUUID(),
     plugin_version: '3.4.0', module: 'favorite', mode: 'hosted', event: 'success', date: new Date().toISOString().slice(0, 10) };
   expect((await post('/api/events', { events: [item] })).status).toBe(200);
   expect(await env.rolemi_metrics.prepare('SELECT plugin_version,workflow_id FROM events WHERE execution_id=?').bind(item.execution_id).first())
     .toMatchObject({ plugin_version: '3.4.0', workflow_id: item.workflow_id });
+});
+
+it('keeps events and feedback working before analytics columns are migrated', async () => {
+  const executed = [];
+  const legacyEnv = { rolemi_metrics: {
+    prepare(sql) {
+      return { bind(...bindings) { return { sql, bindings, async run() {
+        if (sql.includes('plugin_version')) throw new Error('D1_ERROR: table feedback has no column named plugin_version');
+        executed.push(sql); return { meta: { last_row_id: 1, changes: 1 } };
+      } }; } };
+    },
+    async batch(statements) {
+      if (statements.some(statement => statement.sql.includes('plugin_version'))) {
+        throw new Error('D1_ERROR: table events has no column named plugin_version');
+      }
+      executed.push(...statements.map(statement => statement.sql));
+      return statements.map(() => ({ meta: { changes: 1 } }));
+    }
+  } };
+  const item = { installation_id: crypto.randomUUID(), execution_id: crypto.randomUUID(), plugin_version: '3.4.0',
+    workflow_id: crypto.randomUUID(), module: 'favorite', mode: 'hosted', event: 'success', date: new Date().toISOString().slice(0, 10) };
+  expect((await handleEvents(new Request('http://localhost/api/events', { method: 'POST', body: JSON.stringify({ events: [item] }) }), legacyEnv)).status).toBe(200);
+  expect((await handleFeedback(new Request('http://localhost/api/feedback', { method: 'POST', body: JSON.stringify({
+    installation_id: crypto.randomUUID(), plugin_version: '3.4.0', type: 'suggestion', content: 'legacy schema'
+  }) }), legacyEnv)).status).toBe(200);
+  expect(executed.some(sql => sql.includes('(installation_id, execution_id, module, mode, event,'))).toBe(true);
+  expect(executed.some(sql => sql.includes('greeting_result, created_at'))).toBe(true);
 });
 
 it("stores feedback with the selected job workflow snapshot", async () => {

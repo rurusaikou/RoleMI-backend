@@ -8,3 +8,4 @@ node_modules/
 docs/
 export*.py
 d1_csv/
+migrations/
