@@ -17,12 +17,15 @@ const MODULES = new Set([
   "resume_markdown", "resume_match", "resume_revision", "greeting", "excel_export", "settings_test",
 ]);
 
+// Analytics responses must never be stored by a browser or shared proxy because
+// they can contain internal metrics and administrator-visible feedback.
 function json(data, status = 200) {
   return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 }
 
 function utcDay(date) { return date.toISOString().slice(0, 10); }
 
+/** Parse and validate the common read-only Analytics query contract. */
 function queryOptions(url) {
   // API defaults use UTC because D1 timestamps are stored in UTC. The shared
   // validator also rejects impossible dates, reversed ranges, and >366 days.
@@ -40,12 +43,15 @@ function queryOptions(url) {
   return { from, to, granularity, module, version, days };
 }
 
+// Return a SQL expression only from a fixed allowlist. User input is never
+// interpolated as a column name or arbitrary SQL fragment.
 function bucket(column, granularity) {
   if (granularity === "month") return `substr(${column},1,7)`;
   if (granularity === "week") return `strftime('%Y-W%W', ${column})`;
   return column;
 }
 
+/** Build optional module/version filters while keeping all values D1-bound. */
 function filters(options, alias = "") {
   const p = alias ? `${alias}.` : "";
   const clauses = [];
@@ -55,6 +61,8 @@ function filters(options, alias = "") {
   return { sql: clauses.length ? ` AND ${clauses.join(" AND ")}` : "", bindings };
 }
 
+// Cost is intentionally unavailable unless all three rates are configured;
+// silently treating a missing rate as zero would understate operating cost.
 function rates(env) {
   const raw = [env.AI_INPUT_USD_PER_MILLION, env.AI_REASONING_USD_PER_MILLION, env.AI_OUTPUT_USD_PER_MILLION];
   if (raw.some(value => value === undefined || value === null || String(value).trim() === "")) return null;
@@ -62,12 +70,18 @@ function rates(env) {
   return values.every(value => Number.isFinite(value) && value >= 0) ? values : null;
 }
 
+/**
+ * Estimate cost only when every selected call has valid token data.
+ * output_tokens already includes reasoning tokens, so non-reasoning output is
+ * output_tokens - reasoning_tokens rather than the full output total.
+ */
 function estimatedCost(row, configuredRates) {
   if (!configuredRates || !row.calls || row.known_tokens !== row.calls) return null;
   return Number((((row.input_tokens || 0) * configuredRates[0] + (row.reasoning_tokens || 0) * configuredRates[1] +
     ((row.output_tokens || 0) - (row.reasoning_tokens || 0)) * configuredRates[2]) / 1_000_000).toFixed(6));
 }
 
+/** Aggregate the small set of KPIs needed for the 30-second overview page. */
 export async function overview(env, options) {
   const eventBucket = bucket("d.event_date", options.granularity);
   const installBucket = bucket("substr(first_seen_at,1,10)", options.granularity);
@@ -119,8 +133,11 @@ export async function overview(env, options) {
   }, trend, feature_ranking: featureRanking, funnel: funnel || {}, feedback_breakdown: feedbackBreakdown };
 }
 
+// SQL time windows are half-open [from, nextDay(to)) so the full end date is
+// included without depending on timestamp precision.
 function nextDay(day) { return utcDay(new Date(Date.parse(`${day}T00:00:00Z`) + 86400000)); }
 
+/** Calculate installation growth, repeat use, frequency, and cohort retention. */
 export async function users(env, options) {
   const activityBucket = bucket("d.event_date", options.granularity);
   const installBucket = bucket("substr(first_seen_at,1,10)", options.granularity);
@@ -155,6 +172,11 @@ export async function users(env, options) {
   return { range: options, metrics: { ...headline, active_users: summary?.active_users || 0, returning_users: summary?.returning_users || 0 }, growth, frequency, retention };
 }
 
+/**
+ * Compare feature reach and depth. Attempts are distinct execution IDs with any
+ * event; successful uses require a success event, so this is telemetry success
+ * rather than a guaranteed end-to-end business conversion rate.
+ */
 export async function features(env, options) {
   const f = filters(options);
   const rows = await queryAll(env, `SELECT module,
@@ -174,6 +196,10 @@ export async function features(env, options) {
   return { range: options, active_users: active?.n || 0, modules: rows, trend };
 }
 
+/**
+ * Aggregate gateway reliability, latency, and token usage. Percentiles use the
+ * nearest-rank row selected inside D1 and ignore NULL latency observations.
+ */
 export async function aiPerformance(env, options) {
   const f = filters(options);
   const configuredRates = rates(env);
@@ -197,6 +223,10 @@ export async function aiPerformance(env, options) {
   return { range: options, cost_configured: Boolean(configuredRates), summary: summary || {}, modules, trend, recent };
 }
 
+/**
+ * Separate binary result ratings from free-form issue reports. A module filter
+ * maps to quick_rating:<module>; detailed reports currently have no module key.
+ */
 export async function feedback(env, options) {
   const clauses = [], bindings = [];
   if (options.version) { clauses.push("COALESCE(plugin_version,'unknown')=?"); bindings.push(options.version); }
@@ -215,6 +245,10 @@ export async function feedback(env, options) {
   return { range: options, modules: ratings, types, issues };
 }
 
+/**
+ * Provide lightweight data-pipeline health, not infrastructure monitoring.
+ * Table totals are global; failure rows alone follow the selected date range.
+ */
 export async function system(env, options) {
   const [tables, freshness, failures, schema] = await Promise.all([
     queryFirst(env, `SELECT
@@ -253,6 +287,7 @@ function csvCell(value) {
   return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
+/** Export a bounded, allowlisted dataset without exposing feedback body text. */
 async function exportCsv(env, url, options) {
   const dataset = url.searchParams.get("dataset");
   const f = filters(options);
@@ -272,6 +307,10 @@ async function exportCsv(env, url, options) {
   return new Response(body, { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="rolemi-${dataset}-${options.from}-${options.to}.csv"`, "Cache-Control": "private, no-store" } });
 }
 
+/**
+ * Route the embedded dashboard and its read-only APIs behind one authorization
+ * gate. No Analytics route performs INSERT, UPDATE, DELETE, or schema changes.
+ */
 export async function handleAnalytics(request, env, url) {
   // Authenticate static assets and APIs alike; otherwise app.js or a JSON API
   // could be fetched through an unprotected path on the same Worker.
